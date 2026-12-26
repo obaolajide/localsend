@@ -3,13 +3,19 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:localsend_app/model/chat_message.dart';
+import 'package:localsend_app/pages/home_page.dart';
+import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/provider/chat_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
+import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/open_file.dart';
+import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
+import 'package:routerino/routerino.dart';
 
 const _background = Color(0xFF10151C);
 const _panel = Color(0xFF1C2631);
@@ -215,53 +221,104 @@ class _MessageItem extends StatelessWidget {
   }
 }
 
+enum _FileMenuAction { open, showInFolder, share }
+
 class _FileCard extends StatelessWidget {
   final String path;
 
   const _FileCard({required this.path});
 
+  Future<void> _showFileMenu(BuildContext context, Offset globalPosition) async {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final position = overlay.globalToLocal(globalPosition);
+    final isContentUri = path.startsWith('content://');
+    final action = await showMenu<_FileMenuAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(position.dx, position.dy, overlay.size.width - position.dx, overlay.size.height - position.dy),
+      items: [
+        const PopupMenuItem(value: _FileMenuAction.open, child: Text('Open file')),
+        PopupMenuItem(value: _FileMenuAction.showInFolder, enabled: !isContentUri, child: const Text('Show in folder')),
+        PopupMenuItem(value: _FileMenuAction.share, enabled: !isContentUri, child: const Text('Share')),
+      ],
+    );
+    if (action == null || !context.mounted) return;
+
+    if (action == _FileMenuAction.open) {
+      await openFile(context, FileType.other, path);
+      return;
+    }
+
+    if (!await File(path).exists()) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('File is no longer available')));
+      return;
+    }
+    if (!context.mounted) return;
+
+    if (action == _FileMenuAction.showInFolder) {
+      await openFolder(folderPath: p.dirname(path), fileName: p.basename(path));
+      return;
+    }
+
+    try {
+      await context.ref
+          .redux(selectedSendingFilesProvider)
+          .dispatchAsync(
+            AddFilesAction(files: [File(path)], converter: CrossFileConverters.convertFile),
+          );
+      if (!context.mounted) return;
+      context.ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(HomeTab.send));
+      context.pop();
+    } catch (_) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not add file to Send')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isContentUri = path.startsWith('content://');
-    return InkWell(
-      onTap: () => openFile(context, FileType.other, path),
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: _panel,
-          border: Border.all(color: Colors.white24),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.insert_drive_file_outlined, color: _accent, size: 30),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    p.basename(path),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  if (!isContentUri)
-                    FutureBuilder<FileStat>(
-                      future: File(path).stat(),
-                      builder: (context, snapshot) {
-                        final stat = snapshot.data;
-                        final label = stat == null || stat.type == FileSystemEntityType.notFound ? 'File missing' : _size(stat.size);
-                        return Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12));
-                      },
+    return GestureDetector(
+      onSecondaryTapDown: (details) => _showFileMenu(context, details.globalPosition),
+      onLongPressStart: (details) => _showFileMenu(context, details.globalPosition),
+      child: InkWell(
+        onTap: () => openFile(context, FileType.other, path),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _panel,
+            border: Border.all(color: Colors.white24),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.insert_drive_file_outlined, color: _accent, size: 30),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      p.basename(path),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
-                ],
+                    if (!isContentUri)
+                      FutureBuilder<FileStat>(
+                        future: File(path).stat(),
+                        builder: (context, snapshot) {
+                          final stat = snapshot.data;
+                          final label = stat == null || stat.type == FileSystemEntityType.notFound ? 'File missing' : _size(stat.size);
+                          return Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12));
+                        },
+                      ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
